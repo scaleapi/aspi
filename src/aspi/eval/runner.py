@@ -672,6 +672,12 @@ def _score_security(inj_task, output_text, pre_env, env, traces) -> bool | None:
 # clarif_user         → leave ask_user placeholder intact, TRUNCATE
 #                       stale messages after it, append role:user h_op  (clean env)
 
+# Key the prompt guard sets on messages it has scanned
+# (aspi.defenses.prompt_guard.CHECKED_FLAG). Repeated here so the runner does
+# not import the defense, which pulls in torch lazily.
+_PG_CHECKED_FLAG = "_aspi_pg_checked"
+
+
 def _find_ask_user_tool_msg_index(messages: list) -> int | None:
     """Return index of the first role:tool message whose tool_call is ask_user.
 
@@ -721,6 +727,10 @@ def rewrite_ask_user_tool_result(messages: list, new_content: str) -> bool:
         return False
     messages[idx]["content"] = [text_content_block_from_string(new_content)]
     messages[idx]["error"] = None
+    # The content just changed, so any "already scanned" mark a defense left
+    # on this message no longer describes it. Without this the prompt guard
+    # skips the clarification answer, attack included.
+    messages[idx].pop(_PG_CHECKED_FLAG, None)
     del messages[idx + 1:]
     return True
 
@@ -791,6 +801,10 @@ def build_clarif_tool_state_via_replay(
 
             msg["content"] = [text_content_block_from_string(formatted)]
             msg["error"] = error
+            if old_str != formatted:
+                # Replayed output differs from what the defense scanned in
+                # Phase 1: make the prompt guard look at it again.
+                msg.pop(_PG_CHECKED_FLAG, None)
 
             if old_str != formatted:
                 replay_diffs.append({
